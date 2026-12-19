@@ -369,7 +369,7 @@ export const TryOnSection: React.FC<TryOnSectionProps> = ({
 
                     {!analysis.hasProductImage && (
                       <p className="text-xs text-[#57534E] bg-[#FAF2EA] p-3 rounded-lg border border-[#EDE3D8]">
-                        Note: Upload the garment photograph for this kurti in the Admin Dashboard to enable visual garment overlay directly on your photo.
+                        Note: Garment overlay preview will appear once the photograph for this kurti is added.
                       </p>
                     )}
 

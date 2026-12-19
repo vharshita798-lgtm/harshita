@@ -11,20 +11,32 @@ import { CollectionView } from './components/CollectionView';
 import { ProductModal } from './components/ProductModal';
 import { CartDrawer } from './components/CartDrawer';
 import { WhyKudiPatakaView } from './components/WhyKudiPatakaView';
-import { AdminDashboard, type AdminTab } from './components/AdminDashboard';
+import { AdminDashboard } from './components/AdminDashboard';
 import { WhatsAppAiWidget } from './components/WhatsAppAiWidget';
 import { SizeChartModal } from './components/SizeChartModal';
 
 type ActiveView = 'home' | 'collection' | 'why' | 'admin';
 
+function isAdminUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const normalizedHash = window.location.hash.toLowerCase();
+  return normalizedPath === '/admin' || normalizedHash === '#admin';
+}
+
+function clearAdminUrl(): void {
+  if (typeof window !== 'undefined' && isAdminUrl()) {
+    window.history.pushState({}, '', '/');
+  }
+}
+
 export default function App() {
   const [store, setStore] = useState<StorePublicData | null>(null);
   const [loadError, setLoadError] = useState('');
-  const [activeView, setActiveView] = useState<ActiveView>('home');
+  const [activeView, setActiveView] = useState<ActiveView>(() => (isAdminUrl() ? 'admin' : 'home'));
   const [selectedCategorySlug, setSelectedCategorySlug] = useState<string>('all');
   const [activeProduct, setActiveProduct] = useState<Product | null>(null);
   const [tryOnProductId, setTryOnProductId] = useState<string>('');
-  const [adminTab, setAdminTab] = useState<AdminTab>('products');
   const [bagOpen, setBagOpen] = useState(false);
   const [sizeChartOpen, setSizeChartOpen] = useState(false);
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -35,6 +47,21 @@ export default function App() {
       return [];
     }
   });
+
+  useEffect(() => {
+    const syncRoute = () => {
+      setActiveView((prev) => {
+        if (isAdminUrl()) return 'admin';
+        return prev === 'admin' ? 'home' : prev;
+      });
+    };
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -67,35 +94,34 @@ export default function App() {
   };
 
   const navigateHome = () => {
+    clearAdminUrl();
     setActiveView('home');
     scrollToTop();
   };
 
   const navigateCategory = (slug: string) => {
+    clearAdminUrl();
     setSelectedCategorySlug(slug || 'all');
     setActiveView('collection');
     scrollToTop();
   };
 
   const navigateWhy = () => {
+    clearAdminUrl();
     setActiveView('why');
     scrollToTop();
   };
 
   const navigateContact = () => {
+    clearAdminUrl();
     setActiveView('home');
     setTimeout(() => {
       document.getElementById('contact-us')?.scrollIntoView({ behavior: 'smooth' });
     }, 60);
   };
 
-  const navigateAdmin = (tab: AdminTab = 'products') => {
-    setAdminTab(tab);
-    setActiveView('admin');
-    scrollToTop();
-  };
-
   const handleTryOnProduct = (productId: string) => {
+    clearAdminUrl();
     setTryOnProductId(productId);
     setActiveView('home');
     setTimeout(() => {
@@ -180,7 +206,6 @@ export default function App() {
         onNavigateWhy={navigateWhy}
         onNavigateContact={navigateContact}
         onOpenBag={() => setBagOpen(true)}
-        onNavigateAdmin={() => navigateAdmin('products')}
         onOpenSizeChart={() => setSizeChartOpen(true)}
       />
 
@@ -191,7 +216,6 @@ export default function App() {
             <BombProductBanner
               banner={store.settings.bombBanner}
               onShopNow={navigateCategory}
-              onOpenAdminBanner={() => navigateAdmin('homepage')}
             />
 
             {/* SECTION 4: PROMOTIONAL BANNER TWO – EXPLORE ALL COLLECTIONS */}
@@ -199,7 +223,6 @@ export default function App() {
               section={store.settings.collectionsSection}
               categories={store.categories}
               onSelectCategory={navigateCategory}
-              onOpenAdminCategories={() => navigateAdmin('categories')}
             />
 
             {/* SECTION 5: CUSTOMER INQUIRY FORM */}
@@ -244,7 +267,7 @@ export default function App() {
         {activeView === 'admin' && (
           <AdminDashboard
             store={store}
-            initialTab={adminTab}
+            initialTab="products"
             onStoreUpdated={setStore}
             onExitAdmin={navigateHome}
           />
@@ -260,7 +283,6 @@ export default function App() {
         onSelectCategory={navigateCategory}
         onNavigateWhy={navigateWhy}
         onNavigateContact={navigateContact}
-        onNavigateAdmin={() => navigateAdmin('products')}
       />
 
       {/* Product Detail Modal */}
@@ -299,7 +321,6 @@ export default function App() {
         imageUrl={store.settings.sizeChartImageUrl || ''}
         note={store.settings.sizeChartNote || ''}
         onClose={() => setSizeChartOpen(false)}
-        onOpenAdminSizeChart={() => navigateAdmin('sizeChart')}
       />
     </div>
   );

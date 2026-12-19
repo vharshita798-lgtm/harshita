@@ -14,7 +14,6 @@ interface HeaderProps {
   onNavigateWhy: () => void;
   onNavigateContact: () => void;
   onOpenBag: () => void;
-  onNavigateAdmin: () => void;
   onOpenSizeChart: () => void;
 }
 
@@ -29,7 +28,6 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigateWhy,
   onNavigateContact,
   onOpenBag,
-  onNavigateAdmin,
   onOpenSizeChart,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -166,19 +164,8 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         </nav>
 
-        {/* Zone 3: Bag Action & Admin Link */}
+        {/* Zone 3: Bag Action */}
         <div className="flex items-center gap-4 shrink-0">
-          <button
-            type="button"
-            onClick={onNavigateAdmin}
-            className={`text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 px-2.5 py-2 rounded-md transition-colors cursor-pointer ${
-              activeView === 'admin'
-                ? 'text-[#FF005F] bg-[#FFE8DF]/60'
-                : 'text-[#57534E] hover:text-[#1C1917]'
-            }`}
-          >
-            Admin
-          </button>
           <button
             type="button"
             onClick={onOpenBag}

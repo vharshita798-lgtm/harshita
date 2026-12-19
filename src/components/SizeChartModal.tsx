@@ -57,7 +57,7 @@ export const SizeChartModal: React.FC<SizeChartModalProps> = ({
           src={imageUrl}
           alt="Kudi Pataka Size Chart"
           placeholderLabel="Size Chart Not Uploaded Yet"
-          placeholderSublabel="Upload your original size chart photograph in Admin → Size Chart."
+          placeholderSublabel="Our updated size chart is coming soon."
           actionLabel={onOpenAdminSizeChart ? 'Upload Size Chart in Admin' : undefined}
           onPlaceholderAction={
             onOpenAdminSizeChart

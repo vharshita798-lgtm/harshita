@@ -11,7 +11,6 @@ interface FooterProps {
   onSelectCategory: (slug: string) => void;
   onNavigateWhy: () => void;
   onNavigateContact: () => void;
-  onNavigateAdmin: () => void;
 }
 
 type PolicyType = 'shipping' | 'return' | 'privacy' | null;
@@ -24,7 +23,6 @@ export const Footer: React.FC<FooterProps> = ({
   onSelectCategory,
   onNavigateWhy,
   onNavigateContact,
-  onNavigateAdmin,
 }) => {
   const [activePolicy, setActivePolicy] = useState<PolicyType>(null);
 
@@ -169,15 +167,8 @@ export const Footer: React.FC<FooterProps> = ({
           </div>
         </div>
 
-        <div className="mt-12 pt-6 border-t border-[#E6DACB] flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#57534E]">
+        <div className="mt-12 pt-6 border-t border-[#E6DACB] flex items-center justify-center text-center text-xs text-[#57534E]">
           <p>{footer.copyrightText}</p>
-          <button
-            type="button"
-            onClick={onNavigateAdmin}
-            className="hover:text-[#FF005F] transition-colors cursor-pointer"
-          >
-            Store Admin Dashboard
-          </button>
         </div>
       </div>
 
