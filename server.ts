@@ -849,6 +849,184 @@ ${storeContext}`,
     res.json({ inquiries: db.inquiries });
   });
 
+  app.get('/api/admin/backup', requireAdmin, (_req, res) => {
+    const db = readStoreDb();
+    const uploads: Record<string, string> = {};
+    const referencedUrls = new Set<string>();
+    const addRef = (url: string | undefined) => {
+      const safe = sanitizeImageUrl(url);
+      if (safe) referencedUrls.add(safe.slice('/uploads/'.length));
+    };
+    addRef(db.settings.logoUrl);
+    addRef(db.settings.footerLogoUrl);
+    addRef(db.settings.sizeChartImageUrl);
+    addRef(db.settings.bombBanner.imageUrl);
+    db.categories.forEach((c) => addRef(c.imageUrl));
+    db.products.forEach((p) => addRef(p.imageUrl));
+
+    for (const filename of referencedUrls) {
+      const fileData = getUploadedFileIfExists(`/uploads/${filename}`);
+      if (fileData) {
+        uploads[filename] = `data:${fileData.mimeType};base64,${fileData.base64}`;
+      }
+    }
+
+    res.json({
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      settings: db.settings,
+      categories: db.categories,
+      products: db.products,
+      colours: db.colours,
+      necklines: db.necklines,
+      inquiries: db.inquiries,
+      uploads,
+    });
+  });
+
+  app.post(
+    '/api/admin/restore',
+    requireAdmin,
+    express.json({ limit: '50mb' }),
+    (req, res) => {
+      const body = req.body as Record<string, unknown>;
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ error: 'Invalid backup file.' });
+        return;
+      }
+
+      ensureStorageDirs();
+      const rawUploads = body.uploads;
+      let restoredImages = 0;
+      if (rawUploads && typeof rawUploads === 'object' && !Array.isArray(rawUploads)) {
+        for (const [filename, dataUrl] of Object.entries(rawUploads as Record<string, unknown>)) {
+          if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(filename)) continue;
+          if (typeof dataUrl !== 'string') continue;
+          const parsed = parseDataImage(dataUrl);
+          if (!parsed) continue;
+          const resolved = path.resolve(UPLOADS_DIR, filename);
+          if (!resolved.startsWith(UPLOADS_DIR + path.sep)) continue;
+          fs.writeFileSync(resolved, parsed.buffer);
+          restoredImages += 1;
+        }
+      }
+
+      const db = readStoreDb();
+      if (body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings)) {
+        const s = body.settings as Partial<StoreSettings>;
+        db.settings = {
+          ...db.settings,
+          ...s,
+          logoUrl: typeof s.logoUrl === 'string' ? sanitizeImageUrl(s.logoUrl) : db.settings.logoUrl,
+          footerLogoUrl:
+            typeof s.footerLogoUrl === 'string'
+              ? sanitizeImageUrl(s.footerLogoUrl)
+              : db.settings.footerLogoUrl,
+          sizeChartImageUrl:
+            typeof s.sizeChartImageUrl === 'string'
+              ? sanitizeImageUrl(s.sizeChartImageUrl)
+              : db.settings.sizeChartImageUrl,
+          bombBanner: {
+            ...db.settings.bombBanner,
+            ...(s.bombBanner ?? {}),
+            imageUrl:
+              typeof s.bombBanner?.imageUrl === 'string'
+                ? sanitizeImageUrl(s.bombBanner.imageUrl)
+                : db.settings.bombBanner.imageUrl,
+          },
+          collectionsSection: {
+            ...db.settings.collectionsSection,
+            ...(s.collectionsSection ?? {}),
+          },
+          inquiryForm: {
+            ...db.settings.inquiryForm,
+            ...(s.inquiryForm ?? {}),
+          },
+          whyKudiPataka: {
+            ...db.settings.whyKudiPataka,
+            ...(s.whyKudiPataka ?? {}),
+          },
+          footer: {
+            ...db.settings.footer,
+            ...(s.footer ?? {}),
+          },
+        };
+      }
+
+      if (Array.isArray(body.categories)) {
+        db.categories = (body.categories as Category[])
+          .filter((c) => c && isSafeString(c.id, 80) && isSafeString(c.name, 80))
+          .map((c, idx) => ({
+            id: c.id.trim(),
+            name: c.name.trim(),
+            slug: isSafeString(c.slug, 100) ? c.slug.trim() : slugify(c.name),
+            description: typeof c.description === 'string' ? c.description.trim().slice(0, 240) : '',
+            imageUrl: sanitizeImageUrl(c.imageUrl),
+            order: typeof c.order === 'number' ? c.order : idx + 1,
+          }));
+      }
+
+      if (Array.isArray(body.colours)) {
+        db.colours = (body.colours as ColourOption[])
+          .filter(
+            (c) =>
+              c &&
+              isSafeString(c.id, 60) &&
+              isSafeString(c.name, 60) &&
+              typeof c.hex === 'string' &&
+              /^#[0-9a-fA-F]{6}$/.test(c.hex.trim())
+          )
+          .map((c) => ({
+            id: c.id.trim(),
+            name: c.name.trim(),
+            hex: c.hex.trim().toUpperCase(),
+          }));
+      }
+
+      if (Array.isArray(body.necklines)) {
+        db.necklines = (body.necklines as NecklineOption[])
+          .filter((n) => n && isSafeString(n.id, 60) && isSafeString(n.name, 80))
+          .map((n) => ({ id: n.id.trim(), name: n.name.trim() }));
+      }
+
+      if (Array.isArray(body.products)) {
+        db.products = (body.products as Product[])
+          .filter((p) => p && isSafeString(p.id, 80) && isSafeString(p.name, 140))
+          .map((p) => ({
+            id: p.id.trim(),
+            name: p.name.trim(),
+            slug: isSafeString(p.slug, 160) ? p.slug.trim() : slugify(p.name),
+            description: typeof p.description === 'string' ? p.description.trim().slice(0, 1200) : '',
+            price: Number.isFinite(Number(p.price)) ? Math.max(0, Math.round(Number(p.price))) : 0,
+            categoryId: typeof p.categoryId === 'string' ? p.categoryId : '',
+            colourId: typeof p.colourId === 'string' ? p.colourId : '',
+            necklineId: typeof p.necklineId === 'string' ? p.necklineId : '',
+            inStock: p.inStock !== false,
+            sizes:
+              Array.isArray(p.sizes) && p.sizes.length > 0
+                ? p.sizes.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                : ['XXS', 'XS', 'S', 'M', 'L', 'XL'],
+            imageUrl: sanitizeImageUrl(p.imageUrl),
+            fabricNote: typeof p.fabricNote === 'string' ? p.fabricNote.trim().slice(0, 120) : '',
+            createdAt: typeof p.createdAt === 'string' ? p.createdAt : new Date().toISOString(),
+          }));
+      }
+
+      if (Array.isArray(body.inquiries)) {
+        db.inquiries = (body.inquiries as CustomerInquiry[]).filter(
+          (i) => i && isSafeString(i.id, 80) && isSafeString(i.name, 120)
+        );
+      }
+
+      writeStoreDb(db);
+      res.json({
+        store: toPublicStoreData(db),
+        inquiries: db.inquiries,
+        restoredImages,
+      });
+    }
+  );
+
   app.post('/api/try-on', async (req, res) => {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {

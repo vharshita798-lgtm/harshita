@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Download,
   Lock,
   LogOut,
   Plus,
@@ -61,7 +62,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onStoreUpdated,
   onExitAdmin,
 }) => {
-  const [adminToken, setAdminToken] = useState<string>('');
+  const [adminToken, setAdminToken] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem('kp_admin_token') || '';
+    } catch {
+      return '';
+    }
+  });
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
   const [passwordInput, setPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
@@ -75,6 +82,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const [inquiries, setInquiries] = useState<CustomerInquiry[]>([]);
   const [settingsDraft, setSettingsDraft] = useState<StoreSettings>(store.settings);
+  const settingsDraftRef = useRef<StoreSettings>(store.settings);
   const [coloursDraft, setColoursDraft] = useState<ColourOption[]>(store.colours);
   const [necklinesDraft, setNecklinesDraft] = useState<NecklineOption[]>(store.necklines);
 
@@ -85,24 +93,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
   const [editingCategory, setEditingCategory] = useState<Partial<Category> | null>(null);
 
+  const persistToken = useCallback((token: string) => {
+    setAdminToken(token);
+    try {
+      if (token) {
+        sessionStorage.setItem('kp_admin_token', token);
+      } else {
+        sessionStorage.removeItem('kp_admin_token');
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, []);
+
+  useEffect(() => {
+    settingsDraftRef.current = settingsDraft;
+  }, [settingsDraft]);
+
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
 
   useEffect(() => {
     setSettingsDraft(store.settings);
+    settingsDraftRef.current = store.settings;
     setColoursDraft(store.colours);
     setNecklinesDraft(store.necklines);
   }, [store]);
 
-  const fetchAuthStatus = useCallback(async (token?: string) => {
-    const res = await fetch('/api/admin/status', {
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    });
-    const data = (await res.json()) as AdminAuthStatus;
-    setAuthStatus(data);
-    return data;
-  }, []);
+  const fetchAuthStatus = useCallback(
+    async (token?: string) => {
+      const res = await fetch('/api/admin/status', {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      const data = (await res.json()) as AdminAuthStatus;
+      if (token && !data.authenticated) {
+        persistToken('');
+      }
+      setAuthStatus(data);
+      return data;
+    },
+    [persistToken]
+  );
 
   const fetchInquiries = useCallback(async (token: string) => {
     const res = await fetch('/api/admin/inquiries', {
@@ -146,7 +178,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (!res.ok || !data.token) {
         throw new Error(data.error || 'Could not set admin password.');
       }
-      setAdminToken(data.token);
+      persistToken(data.token);
       setPasswordInput('');
       setConfirmPasswordInput('');
       await fetchAuthStatus(data.token);
@@ -171,7 +203,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (!res.ok || !data.token) {
         throw new Error(data.error || 'Incorrect password.');
       }
-      setAdminToken(data.token);
+      persistToken(data.token);
       setPasswordInput('');
       await fetchAuthStatus(data.token);
     } catch (err: unknown) {
@@ -207,6 +239,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const saveSettings = async (nextSettings: StoreSettings, msg = 'Storefront settings saved.') => {
     setSaving(true);
     setError('');
+    settingsDraftRef.current = nextSettings;
+    setSettingsDraft(nextSettings);
     try {
       const res = await fetch('/api/admin/settings', {
         method: 'PUT',
@@ -222,6 +256,109 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       showSavedNotice(msg);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save settings.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const patchProductImage = async (productId: string, imageUrl: string, msg: string) => {
+    setSaving(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/admin/products/${productId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ imageUrl }),
+      });
+      const data = (await res.json()) as StorePublicData & { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not save product photo.');
+      onStoreUpdated(data);
+      setEditingProduct((prev) => (prev && prev.id === productId ? { ...prev, imageUrl } : prev));
+      showSavedNotice(msg);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save product photo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const patchCategoryImage = async (categoryId: string, imageUrl: string, msg: string) => {
+    setSaving(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/admin/categories/${categoryId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ imageUrl }),
+      });
+      const data = (await res.json()) as StorePublicData & { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not save category photo.');
+      onStoreUpdated(data);
+      setEditingCategory((prev) => (prev && prev.id === categoryId ? { ...prev, imageUrl } : prev));
+      showSavedNotice(msg);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save category photo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    setError('');
+    try {
+      const res = await fetch('/api/admin/backup', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (!res.ok) throw new Error('Could not export backup.');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `kudi-pataka-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showSavedNotice('Backup downloaded with all your uploaded photos and settings.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Backup export failed.');
+    }
+  };
+
+  const handleImportBackup = async (file: File) => {
+    setSaving(true);
+    setError('');
+    try {
+      const text = await file.text();
+      const payload = JSON.parse(text) as Record<string, unknown>;
+      const res = await fetch('/api/admin/restore', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        store?: StorePublicData;
+        inquiries?: CustomerInquiry[];
+        restoredImages?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.store) {
+        throw new Error(data.error || 'Could not restore backup file.');
+      }
+      onStoreUpdated(data.store);
+      if (data.inquiries) setInquiries(data.inquiries);
+      showSavedNotice(`Backup restored (${data.restoredImages ?? 0} images recovered).`);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Invalid backup file.');
     } finally {
       setSaving(false);
     }
@@ -489,7 +626,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               Kudi Pataka Admin Dashboard
             </h1>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void handleExportBackup()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium bg-white border border-[#E2D6C8] rounded-md hover:border-[#1E4D3B] text-[#1E4D3B] cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Export Backup</span>
+            </button>
+            <label className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium bg-white border border-[#E2D6C8] rounded-md hover:border-[#FF005F] cursor-pointer">
+              <Upload className="w-4 h-4 text-[#FF005F]" />
+              <span>Restore Backup</span>
+              <input
+                type="file"
+                accept="application/json,.json"
+                className="sr-only"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  await handleImportBackup(file);
+                }}
+              />
+            </label>
             <button
               type="button"
               onClick={onExitAdmin}
@@ -499,13 +659,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setAdminToken('')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium text-[#57534E] hover:text-[#FF005F] cursor-pointer"
+              onClick={() => persistToken('')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-[#57534E] hover:text-[#FF005F] cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
               <span>Sign Out</span>
             </button>
           </div>
+        </div>
+
+        {/* Persistence Notice */}
+        <div className="p-3.5 rounded-lg bg-[#FAF2EA] border border-[#E2D6C8] text-xs text-[#44403C] leading-relaxed">
+          All uploaded images now <span className="font-semibold text-[#1C1917]">auto-save immediately</span> when selected, so refreshing will keep them. Because this app currently saves files to temporary server storage (no cloud database connected yet), click <span className="font-semibold text-[#1E4D3B]">Export Backup</span> after uploading photos so you can restore everything anytime if the server restarts.
         </div>
 
         {/* Status Alerts */}
@@ -604,10 +769,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="sr-only"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (!file) return;
                           try {
                             const url = await uploadImageFile(file);
-                            setEditingProduct((prev) => (prev ? { ...prev, imageUrl: url } : prev));
+                            if (editingProduct.id) {
+                              await patchProductImage(editingProduct.id, url, 'Product photo uploaded and saved.');
+                            } else {
+                              setEditingProduct((prev) => (prev ? { ...prev, imageUrl: url } : prev));
+                              showSavedNotice('Photo uploaded — click Save Product below to finish adding this item.');
+                            }
                           } catch (err: unknown) {
                             setError(err instanceof Error ? err.message : 'Upload failed.');
                           }
@@ -617,9 +788,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {editingProduct.imageUrl && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setEditingProduct((prev) => (prev ? { ...prev, imageUrl: '' } : prev))
-                        }
+                        onClick={() => {
+                          if (editingProduct.id) {
+                            void patchProductImage(editingProduct.id, '', 'Product photo removed.');
+                          } else {
+                            setEditingProduct((prev) => (prev ? { ...prev, imageUrl: '' } : prev));
+                          }
+                        }}
                         className="w-full text-xs text-[#57534E] hover:text-[#B80045] cursor-pointer"
                       >
                         Clear Photo
@@ -876,12 +1051,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="sr-only"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (!file) return;
                           try {
                             const url = await uploadImageFile(file);
-                            setEditingCategory((prev) =>
-                              prev ? { ...prev, imageUrl: url } : prev
-                            );
+                            if (editingCategory.id) {
+                              await patchCategoryImage(
+                                editingCategory.id,
+                                url,
+                                'Category cutout uploaded and saved.'
+                              );
+                            } else {
+                              setEditingCategory((prev) =>
+                                prev ? { ...prev, imageUrl: url } : prev
+                              );
+                              showSavedNotice('Photo uploaded — click Save Category below to finish.');
+                            }
                           } catch (err: unknown) {
                             setError(err instanceof Error ? err.message : 'Upload failed.');
                           }
@@ -1018,10 +1203,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="sr-only"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (!file) return;
                           try {
                             const url = await uploadImageFile(file);
-                            setSettingsDraft((prev) => ({ ...prev, logoUrl: url }));
+                            await saveSettings(
+                              { ...settingsDraftRef.current, logoUrl: url },
+                              'Header logo uploaded and saved.'
+                            );
                           } catch (err: unknown) {
                             setError(err instanceof Error ? err.message : 'Header logo upload failed.');
                           }
@@ -1031,7 +1220,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {settingsDraft.logoUrl && (
                       <button
                         type="button"
-                        onClick={() => setSettingsDraft((prev) => ({ ...prev, logoUrl: '' }))}
+                        onClick={() =>
+                          void saveSettings(
+                            { ...settingsDraftRef.current, logoUrl: '' },
+                            'Header logo removed.'
+                          )
+                        }
                         className="text-xs text-[#57534E] hover:text-[#B80045] cursor-pointer"
                       >
                         Remove Header Logo
@@ -1068,10 +1262,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="sr-only"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (!file) return;
                           try {
                             const url = await uploadImageFile(file);
-                            setSettingsDraft((prev) => ({ ...prev, footerLogoUrl: url }));
+                            await saveSettings(
+                              { ...settingsDraftRef.current, footerLogoUrl: url },
+                              'Footer logo uploaded and saved.'
+                            );
                           } catch (err: unknown) {
                             setError(err instanceof Error ? err.message : 'Footer logo upload failed.');
                           }
@@ -1081,7 +1279,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {settingsDraft.footerLogoUrl && (
                       <button
                         type="button"
-                        onClick={() => setSettingsDraft((prev) => ({ ...prev, footerLogoUrl: '' }))}
+                        onClick={() =>
+                          void saveSettings(
+                            { ...settingsDraftRef.current, footerLogoUrl: '' },
+                            'Footer logo removed.'
+                          )
+                        }
                         className="text-xs text-[#57534E] hover:text-[#B80045] cursor-pointer"
                       >
                         Remove Footer Logo
@@ -1174,13 +1377,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="sr-only"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (!file) return;
                           try {
                             const url = await uploadImageFile(file);
-                            setSettingsDraft((prev) => ({
-                              ...prev,
-                              bombBanner: { ...prev.bombBanner, imageUrl: url },
-                            }));
+                            const current = settingsDraftRef.current;
+                            await saveSettings(
+                              {
+                                ...current,
+                                bombBanner: { ...current.bombBanner, imageUrl: url },
+                              },
+                              'Banner photo uploaded and saved.'
+                            );
                           } catch (err: unknown) {
                             setError(err instanceof Error ? err.message : 'Banner upload failed.');
                           }
@@ -1190,12 +1398,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {settingsDraft.bombBanner.imageUrl && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setSettingsDraft((prev) => ({
-                            ...prev,
-                            bombBanner: { ...prev.bombBanner, imageUrl: '' },
-                          }))
-                        }
+                        onClick={() => {
+                          const current = settingsDraftRef.current;
+                          void saveSettings(
+                            {
+                              ...current,
+                              bombBanner: { ...current.bombBanner, imageUrl: '' },
+                            },
+                            'Banner photo removed.'
+                          );
+                        }}
                         className="text-xs text-[#57534E] hover:text-[#B80045] cursor-pointer"
                       >
                         Remove Photo
@@ -1466,10 +1678,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       className="sr-only"
                       onChange={async (e) => {
                         const file = e.target.files?.[0];
+                        e.target.value = '';
                         if (!file) return;
                         try {
                           const url = await uploadImageFile(file);
-                          setSettingsDraft((prev) => ({ ...prev, sizeChartImageUrl: url }));
+                          await saveSettings(
+                            { ...settingsDraftRef.current, sizeChartImageUrl: url },
+                            'Size chart image uploaded and saved.'
+                          );
                         } catch (err: unknown) {
                           setError(
                             err instanceof Error ? err.message : 'Size chart upload failed.'
@@ -1482,7 +1698,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        setSettingsDraft((prev) => ({ ...prev, sizeChartImageUrl: '' }))
+                        void saveSettings(
+                          { ...settingsDraftRef.current, sizeChartImageUrl: '' },
+                          'Size chart image removed.'
+                        )
                       }
                       className="text-xs text-[#57534E] hover:text-[#B80045] cursor-pointer"
                     >
