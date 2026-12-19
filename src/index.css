@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --kp-pink: #FF005F;
+    --kp-pink-deep: #D90051;
+    --kp-peach: #FFE8DF;
+    --kp-peach-rich: #F6C5B4;
+    --kp-cream: #FFFBF7;
+    --kp-cream-surface: #FAF2EA;
+    --kp-green: #1E4D3B;
+    --kp-ink: #1C1917;
+    --kp-muted: #57534E;
+  }
+
+  html {
+    font-family: 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+    scroll-behavior: smooth;
+    background-color: var(--kp-cream);
+    color: var(--kp-ink);
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--kp-cream);
+    color: var(--kp-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.font-kare {
+  font-family: 'Kare', 'Fraunces', Georgia, serif;
+}
+
+.font-poppins {
+  font-family: 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+@keyframes kp-marquee {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-kp-marquee {
+  display: flex;
+  width: max-content;
+  animation: kp-marquee 52s linear infinite;
+}
+
+.animate-kp-marquee:hover {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-kp-marquee {
+    animation: none;
+    justify-content: center;
+    width: 100%;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Kudi Pataka — Contemporary Indian Fashion",
+  "description": "Sophisticated, minimal, feminine Indian fashion e-commerce storefront for Kudi Pataka with editable admin controls and AI virtual try-on.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
