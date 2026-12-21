@@ -25,7 +25,11 @@ const PORT = 3000;
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSessionSecret(): string {
-  return process.env.SESSION_SECRET?.trim() || EPHEMERAL_SESSION_SECRET;
+  const configured = process.env.SESSION_SECRET?.trim() || process.env.ADMIN_PASSCODE?.trim();
+  if (configured) {
+    return crypto.createHash('sha256').update(`kudi-pataka-session:${configured}`).digest('hex');
+  }
+  return EPHEMERAL_SESSION_SECRET;
 }
 
 function hashPasscode(passcode: string): string {
@@ -196,7 +200,7 @@ function parseDataImage(dataUrl: string): { mimeType: 'image/jpeg' | 'image/png'
   const rawMime = match[1] === 'image/jpg' ? 'image/jpeg' : (match[1] as 'image/jpeg' | 'image/png' | 'image/webp');
   const base64 = match[2];
   const buffer = Buffer.from(base64, 'base64');
-  if (buffer.length === 0 || buffer.length > 8 * 1024 * 1024) {
+  if (buffer.length === 0 || buffer.length > 12 * 1024 * 1024) {
     return null;
   }
   return { mimeType: rawMime, buffer, base64 };
@@ -221,7 +225,7 @@ async function startServer(): Promise<void> {
   ensureStorageDirs();
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '20mb' }));
 
   app.get('/uploads/:filename', (req, res) => {
     const filename = req.params.filename;
@@ -308,20 +312,26 @@ async function startServer(): Promise<void> {
     const parsed = parseDataImage(dataUrl);
     if (!parsed) {
       res.status(400).json({
-        error: 'Invalid image upload. Please upload a PNG, JPG, or WEBP image under 8 MB.',
+        error: 'Invalid image upload. Please upload a PNG, JPG, or WEBP image under 12 MB.',
       });
       return;
     }
-    const ext =
-      parsed.mimeType === 'image/png' ? 'png' : parsed.mimeType === 'image/webp' ? 'webp' : 'jpg';
-    const filename = `kp_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${ext}`;
-    const resolved = path.resolve(UPLOADS_DIR, filename);
-    if (!resolved.startsWith(UPLOADS_DIR + path.sep)) {
-      res.status(400).json({ error: 'Invalid upload path.' });
-      return;
+    try {
+      ensureStorageDirs();
+      const ext =
+        parsed.mimeType === 'image/png' ? 'png' : parsed.mimeType === 'image/webp' ? 'webp' : 'jpg';
+      const filename = `kp_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${ext}`;
+      const resolved = path.resolve(UPLOADS_DIR, filename);
+      if (!resolved.startsWith(UPLOADS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Invalid upload path.' });
+        return;
+      }
+      fs.writeFileSync(resolved, parsed.buffer);
+      res.json({ url: `/uploads/${filename}` });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not save uploaded image.';
+      res.status(500).json({ error: `Upload failed on server: ${msg}` });
     }
-    fs.writeFileSync(resolved, parsed.buffer);
-    res.json({ url: `/uploads/${filename}` });
   });
 
   app.put('/api/admin/settings', requireAdmin, (req, res) => {
@@ -476,87 +486,111 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/products', requireAdmin, (req, res) => {
-    const db = readStoreDb();
-    const body = req.body as Partial<Product>;
-    if (!isSafeString(body.name, 140)) {
-      res.status(400).json({ error: 'Product name is required.' });
-      return;
+    try {
+      const db = readStoreDb();
+      const body = req.body as Partial<Product>;
+      if (!isSafeString(body.name, 140)) {
+        res.status(400).json({ error: 'Product name is required (max 140 characters).' });
+        return;
+      }
+      const price = Number(body.price);
+      if (!Number.isFinite(price) || price < 0 || price > 100000) {
+        res.status(400).json({ error: 'Enter a valid product price between 0 and 100000.' });
+        return;
+      }
+      const product: Product = {
+        id: `prod_${crypto.randomBytes(5).toString('hex')}`,
+        name: body.name.trim(),
+        slug: slugify(body.name),
+        description: typeof body.description === 'string' ? body.description.trim().slice(0, 1200) : '',
+        price: Math.round(price),
+        categoryId:
+          typeof body.categoryId === 'string' && body.categoryId.trim()
+            ? body.categoryId
+            : db.categories[0]?.id ?? '',
+        colourId:
+          typeof body.colourId === 'string' && body.colourId.trim()
+            ? body.colourId
+            : db.colours[0]?.id ?? '',
+        necklineId:
+          typeof body.necklineId === 'string' && body.necklineId.trim()
+            ? body.necklineId
+            : db.necklines[0]?.id ?? '',
+        inStock: body.inStock !== false,
+        sizes:
+          Array.isArray(body.sizes) && body.sizes.length > 0
+            ? body.sizes.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            : ['XXS', 'XS', 'S', 'M', 'L', 'XL'],
+        imageUrl: sanitizeImageUrl(body.imageUrl),
+        fabricNote: typeof body.fabricNote === 'string' ? body.fabricNote.trim().slice(0, 120) : '',
+        createdAt: new Date().toISOString(),
+      };
+      db.products.unshift(product);
+      writeStoreDb(db);
+      res.json(toPublicStoreData(db));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to save product.';
+      res.status(500).json({ error: `Could not save product on server: ${msg}` });
     }
-    const price = Number(body.price);
-    if (!Number.isFinite(price) || price < 0 || price > 100000) {
-      res.status(400).json({ error: 'Enter a valid product price.' });
-      return;
-    }
-    const product: Product = {
-      id: `prod_${crypto.randomBytes(5).toString('hex')}`,
-      name: body.name.trim(),
-      slug: slugify(body.name),
-      description: typeof body.description === 'string' ? body.description.trim().slice(0, 1200) : '',
-      price: Math.round(price),
-      categoryId: typeof body.categoryId === 'string' ? body.categoryId : db.categories[0]?.id ?? '',
-      colourId: typeof body.colourId === 'string' ? body.colourId : db.colours[0]?.id ?? '',
-      necklineId: typeof body.necklineId === 'string' ? body.necklineId : db.necklines[0]?.id ?? '',
-      inStock: body.inStock !== false,
-      sizes:
-        Array.isArray(body.sizes) && body.sizes.length > 0
-          ? body.sizes.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-          : ['XXS', 'XS', 'S', 'M', 'L', 'XL'],
-      imageUrl: sanitizeImageUrl(body.imageUrl),
-      fabricNote: typeof body.fabricNote === 'string' ? body.fabricNote.trim().slice(0, 120) : '',
-      createdAt: new Date().toISOString(),
-    };
-    db.products.unshift(product);
-    writeStoreDb(db);
-    res.json(toPublicStoreData(db));
   });
 
   app.put('/api/admin/products/:id', requireAdmin, (req, res) => {
-    const db = readStoreDb();
-    const idx = db.products.findIndex((p) => p.id === req.params.id);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Product not found.' });
-      return;
+    try {
+      const db = readStoreDb();
+      const idx = db.products.findIndex((p) => p.id === req.params.id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Product not found. It may have been removed or the server reset.' });
+        return;
+      }
+      const existing = db.products[idx];
+      const body = req.body as Partial<Product>;
+      const nextPrice = body.price !== undefined ? Number(body.price) : existing.price;
+      if (!Number.isFinite(nextPrice) || nextPrice < 0 || nextPrice > 100000) {
+        res.status(400).json({ error: 'Enter a valid product price between 0 and 100000.' });
+        return;
+      }
+      db.products[idx] = {
+        ...existing,
+        name: isSafeString(body.name, 140) ? body.name.trim() : existing.name,
+        slug: isSafeString(body.name, 140) ? slugify(body.name) : existing.slug,
+        description:
+          typeof body.description === 'string'
+            ? body.description.trim().slice(0, 1200)
+            : existing.description,
+        price: Math.round(nextPrice),
+        categoryId: typeof body.categoryId === 'string' ? body.categoryId : existing.categoryId,
+        colourId: typeof body.colourId === 'string' ? body.colourId : existing.colourId,
+        necklineId: typeof body.necklineId === 'string' ? body.necklineId : existing.necklineId,
+        inStock: typeof body.inStock === 'boolean' ? body.inStock : existing.inStock,
+        sizes:
+          Array.isArray(body.sizes) && body.sizes.length > 0
+            ? body.sizes.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            : existing.sizes,
+        imageUrl:
+          typeof body.imageUrl === 'string' ? sanitizeImageUrl(body.imageUrl) : existing.imageUrl,
+        fabricNote:
+          typeof body.fabricNote === 'string'
+            ? body.fabricNote.trim().slice(0, 120)
+            : existing.fabricNote,
+      };
+      writeStoreDb(db);
+      res.json(toPublicStoreData(db));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to update product.';
+      res.status(500).json({ error: `Could not update product on server: ${msg}` });
     }
-    const existing = db.products[idx];
-    const body = req.body as Partial<Product>;
-    const nextPrice = body.price !== undefined ? Number(body.price) : existing.price;
-    if (!Number.isFinite(nextPrice) || nextPrice < 0 || nextPrice > 100000) {
-      res.status(400).json({ error: 'Enter a valid product price.' });
-      return;
-    }
-    db.products[idx] = {
-      ...existing,
-      name: isSafeString(body.name, 140) ? body.name.trim() : existing.name,
-      slug: isSafeString(body.name, 140) ? slugify(body.name) : existing.slug,
-      description:
-        typeof body.description === 'string'
-          ? body.description.trim().slice(0, 1200)
-          : existing.description,
-      price: Math.round(nextPrice),
-      categoryId: typeof body.categoryId === 'string' ? body.categoryId : existing.categoryId,
-      colourId: typeof body.colourId === 'string' ? body.colourId : existing.colourId,
-      necklineId: typeof body.necklineId === 'string' ? body.necklineId : existing.necklineId,
-      inStock: typeof body.inStock === 'boolean' ? body.inStock : existing.inStock,
-      sizes:
-        Array.isArray(body.sizes) && body.sizes.length > 0
-          ? body.sizes.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-          : existing.sizes,
-      imageUrl:
-        typeof body.imageUrl === 'string' ? sanitizeImageUrl(body.imageUrl) : existing.imageUrl,
-      fabricNote:
-        typeof body.fabricNote === 'string'
-          ? body.fabricNote.trim().slice(0, 120)
-          : existing.fabricNote,
-    };
-    writeStoreDb(db);
-    res.json(toPublicStoreData(db));
   });
 
   app.delete('/api/admin/products/:id', requireAdmin, (req, res) => {
-    const db = readStoreDb();
-    db.products = db.products.filter((p) => p.id !== req.params.id);
-    writeStoreDb(db);
-    res.json(toPublicStoreData(db));
+    try {
+      const db = readStoreDb();
+      db.products = db.products.filter((p) => p.id !== req.params.id);
+      writeStoreDb(db);
+      res.json(toPublicStoreData(db));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete product.';
+      res.status(500).json({ error: `Could not delete product on server: ${msg}` });
+    }
   });
 
   app.post('/api/admin/categories', requireAdmin, (req, res) => {
@@ -1188,6 +1222,33 @@ Return precise normalized garment overlay placement coordinates (between 0.0 and
       res.status(status).json({ error: msg });
     }
   });
+
+  app.use(
+    (
+      err: { status?: number; type?: string; message?: string },
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      if (req.path.startsWith('/api/')) {
+        if (err?.type === 'entity.too.large') {
+          res.status(413).json({
+            error: 'Image or request payload is too large. Please upload a smaller image.',
+          });
+          return;
+        }
+        res.status(err?.status || 500).json({
+          error: err?.message || 'Unexpected server error.',
+        });
+        return;
+      }
+      next(err);
+    }
+  );
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

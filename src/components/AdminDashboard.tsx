@@ -56,6 +56,59 @@ async function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
+async function compressImageToDataUrl(file: File): Promise<string> {
+  const rawDataUrl = await fileToDataUrl(file);
+  // Keep small PNG/WEBP/JPG files as-is to preserve crispness and transparency
+  if (file.size <= 1.5 * 1024 * 1024 && /^image\/(png|webp|jpeg|jpg)$/i.test(file.type)) {
+    return rawDataUrl;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1600;
+      let { width, height } = img;
+      if (width > maxDim || height > maxDim) {
+        const scale = maxDim / Math.max(width, height);
+        width = Math.round(width * scale);
+        height = Math.round(height * scale);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(rawDataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      const outputMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+      let compressed = canvas.toDataURL(outputMime, outputMime === 'image/jpeg' ? 0.85 : undefined);
+      if (compressed.length > 4 * 1024 * 1024 && outputMime === 'image/png') {
+        compressed = canvas.toDataURL('image/webp', 0.85);
+      }
+      resolve(compressed);
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+}
+
+async function readJsonSafe<T>(res: Response): Promise<T & { error?: string }> {
+  const text = await res.text();
+  if (!text) return {} as T & { error?: string };
+  try {
+    return JSON.parse(text) as T & { error?: string };
+  } catch {
+    return {
+      error: res.ok
+        ? 'Unexpected response from server.'
+        : `Server error (${res.status}). Please try again.`,
+    } as T & { error?: string };
+  }
+}
+
+const ALL_PRODUCT_SIZES = ['XXS', 'XS', 'S', 'M', 'L', 'XL'];
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   store,
   initialTab = 'products',
@@ -79,10 +132,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   const [inquiries, setInquiries] = useState<CustomerInquiry[]>([]);
   const [settingsDraft, setSettingsDraft] = useState<StoreSettings>(store.settings);
   const settingsDraftRef = useRef<StoreSettings>(store.settings);
+  const productFormRef = useRef<HTMLFormElement>(null);
   const [coloursDraft, setColoursDraft] = useState<ColourOption[]>(store.colours);
   const [necklinesDraft, setNecklinesDraft] = useState<NecklineOption[]>(store.necklines);
 
@@ -213,22 +268,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleUnauthorized = (res: Response) => {
+    if (res.status === 401) {
+      persistToken('');
+      setAuthStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+      setAuthError('Your admin session expired. Please sign in again to save changes.');
+      return true;
+    }
+    return false;
+  };
+
   const uploadImageFile = async (file: File): Promise<string> => {
     setError('');
-    const dataUrl = await fileToDataUrl(file);
-    const res = await fetch('/api/upload', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({ dataUrl }),
-    });
-    const data = (await res.json()) as { url?: string; error?: string };
-    if (!res.ok || !data.url) {
-      throw new Error(data.error || 'Image upload failed.');
+    setUploadingImage(true);
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ dataUrl }),
+      });
+      if (handleUnauthorized(res)) {
+        throw new Error('Admin session expired. Please sign in again.');
+      }
+      const data = await readJsonSafe<{ url?: string }>(res);
+      if (!res.ok || !data.url) {
+        throw new Error(data.error || 'Image upload failed.');
+      }
+      return data.url;
+    } finally {
+      setUploadingImage(false);
     }
-    return data.url;
   };
 
   const showSavedNotice = (msg: string) => {
@@ -250,7 +323,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         },
         body: JSON.stringify(nextSettings),
       });
-      const data = (await res.json()) as StorePublicData & { error?: string };
+      if (handleUnauthorized(res)) return;
+      const data = await readJsonSafe<StorePublicData>(res);
       if (!res.ok) throw new Error(data.error || 'Could not save settings.');
       onStoreUpdated(data);
       showSavedNotice(msg);
@@ -273,7 +347,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         },
         body: JSON.stringify({ imageUrl }),
       });
-      const data = (await res.json()) as StorePublicData & { error?: string };
+      if (handleUnauthorized(res)) return;
+      const data = await readJsonSafe<StorePublicData>(res);
       if (!res.ok) throw new Error(data.error || 'Could not save product photo.');
       onStoreUpdated(data);
       setEditingProduct((prev) => (prev && prev.id === productId ? { ...prev, imageUrl } : prev));
@@ -297,7 +372,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         },
         body: JSON.stringify({ imageUrl }),
       });
-      const data = (await res.json()) as StorePublicData & { error?: string };
+      if (handleUnauthorized(res)) return;
+      const data = await readJsonSafe<StorePublicData>(res);
       if (!res.ok) throw new Error(data.error || 'Could not save category photo.');
       onStoreUpdated(data);
       setEditingCategory((prev) => (prev && prev.id === categoryId ? { ...prev, imageUrl } : prev));
@@ -367,6 +443,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const saveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProduct) return;
+    const trimmedName = (editingProduct.name || '').trim();
+    if (!trimmedName) {
+      setError('Please enter a product name.');
+      return;
+    }
+    const numericPrice = Number(editingProduct.price);
+    if (!Number.isFinite(numericPrice) || numericPrice < 0 || numericPrice > 100000) {
+      setError('Please enter a valid price between 0 and 100000.');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
@@ -374,15 +460,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const endpoint = isNew
         ? '/api/admin/products'
         : `/api/admin/products/${editingProduct.id}`;
+      const payload = {
+        ...editingProduct,
+        name: trimmedName,
+        price: Math.round(numericPrice),
+        sizes:
+          Array.isArray(editingProduct.sizes) && editingProduct.sizes.length > 0
+            ? editingProduct.sizes
+            : ALL_PRODUCT_SIZES,
+      };
       const res = await fetch(endpoint, {
         method: isNew ? 'POST' : 'PUT',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${adminToken}`,
         },
-        body: JSON.stringify(editingProduct),
+        body: JSON.stringify(payload),
       });
-      const data = (await res.json()) as StorePublicData & { error?: string };
+      if (handleUnauthorized(res)) return;
+      const data = await readJsonSafe<StorePublicData>(res);
       if (!res.ok) throw new Error(data.error || 'Could not save product.');
       onStoreUpdated(data);
       setEditingProduct(null);
@@ -402,7 +498,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         method: 'DELETE',
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      const data = (await res.json()) as StorePublicData & { error?: string };
+      if (handleUnauthorized(res)) return;
+      const data = await readJsonSafe<StorePublicData>(res);
       if (!res.ok) throw new Error(data.error || 'Could not remove product.');
       onStoreUpdated(data);
       showSavedNotice('Product removed.');
@@ -431,7 +528,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         },
         body: JSON.stringify(editingCategory),
       });
-      const data = (await res.json()) as StorePublicData & { error?: string };
+      if (handleUnauthorized(res)) return;
+      const data = await readJsonSafe<StorePublicData>(res);
       if (!res.ok) throw new Error(data.error || 'Could not save category.');
       onStoreUpdated(data);
       setEditingCategory(null);
@@ -451,7 +549,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         method: 'DELETE',
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      const data = (await res.json()) as StorePublicData & { error?: string };
+      if (handleUnauthorized(res)) return;
+      const data = await readJsonSafe<StorePublicData>(res);
       if (!res.ok) throw new Error(data.error || 'Could not delete category.');
       onStoreUpdated(data);
       showSavedNotice('Category removed.');
@@ -474,7 +573,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         },
         body: JSON.stringify({ colours: nextColours, necklines: nextNecklines }),
       });
-      const data = (await res.json()) as StorePublicData & { error?: string };
+      if (handleUnauthorized(res)) return;
+      const data = await readJsonSafe<StorePublicData>(res);
       if (!res.ok) throw new Error(data.error || 'Could not update filters.');
       onStoreUpdated(data);
       showSavedNotice('Colours and necklines updated.');
@@ -742,12 +842,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             {editingProduct && (
               <form
+                ref={productFormRef}
                 onSubmit={saveProduct}
-                className="bg-white border border-[#EDE3D8] rounded-2xl p-6 space-y-5"
+                className="bg-white border border-[#EDE3D8] rounded-2xl p-6 space-y-5 scroll-mt-24"
               >
                 <h3 className="text-base font-semibold text-[#1C1917]">
                   {editingProduct.id ? 'Edit Product' : 'New Product'}
                 </h3>
+                {error && (
+                  <div className="p-3 rounded-lg bg-[#FFF1F3] border border-[#FF005F]/30 text-xs sm:text-sm text-[#B80045]">
+                    {error}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
                   <div className="md:col-span-4 space-y-3">
@@ -762,10 +868,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     />
                     <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium bg-[#FAF2EA] border border-[#E2D6C8] rounded-md hover:border-[#FF005F] cursor-pointer">
                       <Upload className="w-4 h-4 text-[#FF005F]" />
-                      <span>Upload Product Photo</span>
+                      <span>{uploadingImage ? 'Uploading Photo...' : 'Upload Product Photo'}</span>
                       <input
                         type="file"
                         accept="image/jpeg,image/png,image/webp"
+                        disabled={uploadingImage}
                         className="sr-only"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
@@ -914,6 +1021,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
 
                     <div>
+                      <label className="block text-xs font-medium mb-1.5">Available Sizes</label>
+                      <div className="flex flex-wrap gap-2">
+                        {ALL_PRODUCT_SIZES.map((sz) => {
+                          const currentSizes = editingProduct.sizes ?? ALL_PRODUCT_SIZES;
+                          const active = currentSizes.includes(sz);
+                          return (
+                            <button
+                              key={sz}
+                              type="button"
+                              onClick={() => {
+                                const next = active
+                                  ? currentSizes.filter((item) => item !== sz)
+                                  : ALL_PRODUCT_SIZES.filter(
+                                      (item) => item === sz || currentSizes.includes(item)
+                                    );
+                                setEditingProduct({
+                                  ...editingProduct,
+                                  sizes: next.length > 0 ? next : [sz],
+                                });
+                              }}
+                              className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-[#1C1917] text-white border-[#1C1917]'
+                                  : 'bg-[#FFFBF7] text-[#57534E] border-[#E2D6C8] hover:border-[#FF005F]'
+                              }`}
+                            >
+                              {sz}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
                       <label className="block text-xs font-medium mb-1">Description</label>
                       <textarea
                         rows={3}
@@ -925,13 +1066,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       />
                     </div>
 
-                    <div className="flex items-center gap-3 pt-2">
+                    <div className="flex flex-wrap items-center gap-3 pt-2">
                       <button
                         type="submit"
-                        disabled={saving}
+                        disabled={saving || uploadingImage}
                         className="px-5 py-2.5 rounded-md bg-[#FF005F] text-white text-sm font-semibold hover:bg-[#D90051] disabled:opacity-60 cursor-pointer"
                       >
-                        {saving ? 'Saving...' : 'Save Product'}
+                        {uploadingImage
+                          ? 'Uploading Photo...'
+                          : saving
+                            ? 'Saving...'
+                            : 'Save Product'}
                       </button>
                       <button
                         type="button"
@@ -978,7 +1123,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div className="flex items-center gap-2 pt-2 border-t border-[#F3EAE0]">
                         <button
                           type="button"
-                          onClick={() => setEditingProduct(product)}
+                          onClick={() => {
+                            setError('');
+                            setEditingProduct(product);
+                            setTimeout(() => {
+                              productFormRef.current?.scrollIntoView({
+                                behavior: 'smooth',
+                                block: 'start',
+                              });
+                            }, 40);
+                          }}
                           className="flex-1 py-2 text-xs font-medium bg-[#FAF2EA] rounded-md hover:bg-[#FFE8DF] cursor-pointer"
                         >
                           Edit & Upload Photo
